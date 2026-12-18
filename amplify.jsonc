@@ -1,18 +1,10 @@
 {
-  "appRoot": ".",
-  "version": 1,
-  "frontend": {
-    "phases": {
-      "build": {
-        "commands": []
-      }
-    },
-    "artifacts": {
-      "baseDirectory": ".",
-      "files": ["**/*"]
-    },
-    "cache": {
-      "paths": []
-    }
+  "name": "fogbuddy",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "deploy": {
+    "output_directory": "."
   }
 }
