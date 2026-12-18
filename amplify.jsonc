@@ -5,6 +5,8 @@
     "preview": {}
   },
   "deploy": {
+    "install": "echo 'No dependencies to install'",
+    "build": "echo 'Static site - no build needed'",
     "output_directory": "."
   }
 }
