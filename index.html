@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fog Drive Buddy</title>
+<style>
+:root{--bg:#0e1a24;--panel:#16293a;--line:#2a4760;--text:#e8eef1;--mute:#93a9b8;--ok:#3fb68b;--warn:#f2a93b;--bad:#e5484d}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{padding:env(safe-area-inset-top,0) 16px env(safe-area-inset-bottom,0);max-width:560px;margin:0 auto;min-height:100vh}
+h1{font-size:1.1rem;font-weight:600;margin:16px 0 12px;color:var(--mute)}
+.status{border-radius:16px;padding:18px 16px;background:var(--panel);border:2px solid var(--line);transition:background .2s,border-color .2s}
+.status[data-state="ok"]{border-color:var(--ok)}
+.status[data-state="warn"]{border-color:var(--warn);background:#2e2a1a}
+.status[data-state="bad"]{border-color:var(--bad);background:#3a1a1e}
+.msg{font-size:1.5rem;font-weight:700;line-height:1.2;margin:0 0 14px}
+.nums{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.num b{display:block;font-size:3.4rem;line-height:1;font-variant-numeric:tabular-nums}
+.num span{color:var(--mute);font-size:.9rem}
+.nearby{margin:12px 0;padding:12px 14px;border-radius:12px;border:1px solid var(--line);color:var(--mute)}
+.nearby.hit{border-color:var(--warn);color:var(--text);background:#2e2a1a}
+fieldset{border:0;padding:0;margin:16px 0}
+legend{color:var(--mute);font-size:.9rem;margin-bottom:8px;padding:0}
+.seg{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.seg label{display:block}
+.seg input{position:absolute;opacity:0}
+.seg span{display:flex;align-items:center;justify-content:center;min-height:56px;text-align:center;font-size:.85rem;padding:6px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.seg input:checked+span{background:var(--text);color:var(--bg);font-weight:700}
+.seg input:focus-visible+span,button:focus-visible,input[type=range]:focus-visible,input[type=checkbox]:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
+button{width:100%;min-height:56px;font-size:1.05rem;font-weight:700;border:0;border-radius:12px;background:var(--ok);color:#06241a;cursor:pointer}
+button[data-on="1"]{background:var(--panel);color:var(--text);border:1px solid var(--line)}
+.row{display:flex;align-items:center;gap:10px;margin:12px 0}
+.row input[type=range]{flex:1;min-height:40px}
+.small{color:var(--mute);font-size:.85rem;margin:8px 0}
+@media (prefers-reduced-motion:reduce){.status{transition:none}}
+</style>
+</head>
+<body>
+<h1>Fog Drive Buddy</h1>
+
+<section class="status" id="status" data-state="ok" aria-live="polite">
+  <p class="msg" id="msg">Press Start to begin</p>
+  <div class="nums">
+    <div class="num"><b id="speed">--</b><span>Your speed (km/h)</span></div>
+    <div class="num"><b id="vmax">--</b><span>Safe speed (km/h)</span></div>
+  </div>
+</section>
+
+<div class="nearby" id="nearby">Fog ahead: no reports yet</div>
+
+<fieldset>
+  <legend>Fog level right now</legend>
+  <div class="seg" id="seg">
+    <label><input type="radio" name="fog" value="0" checked><span>Clear</span></label>
+    <label><input type="radio" name="fog" value="1"><span>Light fog</span></label>
+    <label><input type="radio" name="fog" value="2"><span>Dense fog</span></label>
+    <label><input type="radio" name="fog" value="3"><span>Very dense</span></label>
+  </div>
+</fieldset>
+
+<div class="row"><input type="checkbox" id="demo"><label for="demo">Demo mode (simulated speed and location)</label></div>
+<div class="row" id="demoRow" hidden><input type="range" id="demoSpeed" min="0" max="120" value="60" aria-label="Simulated speed"><b id="demoVal">60</b></div>
+
+<button id="start">Start</button>
+<p class="small" id="cloud">Cloud: not connected</p>
+<p class="small" id="cellinfo">Area: --</p>
+<p class="small">Driver-awareness prototype, not a certified safety system. Set it up while parked.</p>
+
+<script>
+const API = "https://1cema6r8c8.execute-api.ap-southeast-2.amazonaws.com";
+const DEMO_CELL = "tun7qf";
+const VIS = [150, 80, 40, 20];
+const NAMES = ["Clear", "Light fog", "Dense fog", "Very dense fog"];
+const T = 1.5, A = 4, MARGIN = 5, HOLD = 3;
+const B32 = "0123456789bcdefghjkmnpqrstuvwxyz";
+
+function encode(lat, lon, prec) {
+  prec = prec || 6;
+  let la = [-90, 90], lo = [-180, 180], bits = [16, 8, 4, 2, 1], bit = 0, ch = 0, even = true, out = "";
+  while (out.length < prec) {
+    const rng = even ? lo : la, val = even ? lon : lat, mid = (rng[0] + rng[1]) / 2;
+    if (val > mid) { ch |= bits[bit]; rng[0] = mid; } else { rng[1] = mid; }
+    even = !even;
+    if (bit < 4) bit++; else { out += B32[ch]; bit = 0; ch = 0; }
+  }
+  return out;
+}
+const vMax = V => Math.round((-A * T + Math.sqrt((A * T) ** 2 + 2 * A * V)) * 3.6);
+
+const $ = id => document.getElementById(id);
+let device = "anon-" + Math.random().toString(36).slice(2, 8);
+try { device = localStorage.getItem("fogDevice") || device; localStorage.setItem("fogDevice", device); } catch (e) {}
+
+let started = false, gpsSpeed = null, pos = null, over = 0, lastReport = 0, lastSpeak = 0;
+const cls = () => +document.querySelector('input[name="fog"]:checked').value;
+const demoOn = () => $("demo").checked;
+
+function speak(text) {
+  try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch (e) {}
+}
+function cell() {
+  if (demoOn()) return DEMO_CELL;
+  return pos ? encode(pos.latitude, pos.longitude, 6) : null;
+}
+function apiBase() { return API.replace(/\/+$/, ""); }
+function apiReady() { return !API.includes("PASTE_YOUR"); }
+
+async function report() {
+  const c = cell();
+  if (!c || !apiReady()) return;
+  try {
+    const r = await fetch(apiBase() + "/report", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ geohash: c, fog_class: cls(), device })
+    });
+    $("cloud").textContent = r.ok ? "Cloud: report sent" : "Cloud: report failed (" + r.status + ") " + (await r.text()).slice(0, 120);
+  } catch (e) { $("cloud").textContent = "Cloud error (report): " + e.name + " - " + e.message + " | calling " + apiBase() + "/report"; }
+}
+
+async function poll() {
+  const c = cell();
+  if (!c || !apiReady()) return;
+  try {
+    const r = await fetch(apiBase() + "/nearby?geohash=" + c + "&radius=2");
+    if (!r.ok) { $("cloud").textContent = "Cloud: /nearby returned " + r.status + " " + (await r.text()).slice(0, 120); return; }
+    const d = await r.json();
+    $("cloud").textContent = "Cloud: connected (nearby OK)";
+    const hot = (d.cells || []).filter(x => x.level >= 1.5).sort((a, b) => b.level - a.level);
+    const box = $("nearby");
+    if (hot.length) {
+      const top = hot[0], name = NAMES[Math.min(3, Math.round(top.level))];
+      box.textContent = "Fog ahead: " + name.toLowerCase() + " reported nearby (" + hot.length + " area" + (hot.length > 1 ? "s" : "") + ", " + top.count + " device" + (top.count > 1 ? "s" : "") + ")";
+      box.className = "nearby hit";
+    } else {
+      box.textContent = "Fog ahead: no reports nearby";
+      box.className = "nearby";
+    }
+  } catch (e) { $("cloud").textContent = "Cloud error (nearby): " + e.name + " - " + e.message + " | calling " + apiBase() + "/nearby"; }
+}
+
+function tick() {
+  const c = cls(), safe = vMax(VIS[c]);
+  const speed = demoOn() ? +$("demoSpeed").value : gpsSpeed;
+  $("vmax").textContent = safe;
+  $("cellinfo").textContent = "Area code: " + (cell() || "waiting for location") + (demoOn() ? " (demo)" : "");
+  $("speed").textContent = speed == null ? "--" : Math.round(speed);
+  const st = $("status"); let state = "ok", msg = NAMES[c] + ". Safe speed " + safe + " km/h";
+  if (!started) { msg = "Press Start to begin"; }
+  else if (speed == null) { msg = "Waiting for GPS speed. Drive or use demo mode."; }
+  else {
+    over = speed > safe + MARGIN ? over + 1 : 0;
+    if (over >= HOLD) {
+      state = "bad"; msg = "Slow down to " + safe + " km/h";
+      if (Date.now() - lastSpeak > 8000) { speak("Slow down to " + safe + " kilometres per hour"); lastSpeak = Date.now(); }
+    } else if (speed > safe) { state = "warn"; msg = "Close to the limit for this fog"; }
+  }
+  st.dataset.state = state; $("msg").textContent = msg;
+  if (started && Date.now() - lastReport > 30000) { lastReport = Date.now(); report(); }
+}
+
+$("start").addEventListener("click", async () => {
+  started = !started;
+  const b = $("start"); b.textContent = started ? "Stop" : "Start"; b.dataset.on = started ? "1" : "0";
+  if (started) {
+    speak("Fog Drive Buddy on");
+    try { await navigator.wakeLock.request("screen"); } catch (e) {}
+    if (!demoOn() && "geolocation" in navigator) {
+      navigator.geolocation.watchPosition(p => {
+        pos = p.coords; gpsSpeed = p.coords.speed == null ? null : p.coords.speed * 3.6;
+      }, e => { $("cloud").textContent = "Location blocked: allow location access or use demo mode."; }, { enableHighAccuracy: true });
+    }
+    if (!apiReady()) $("cloud").textContent = "Set the API URL in index.html to enable fog reports.";
+    lastReport = 0; poll();
+  }
+});
+$("demo").addEventListener("change", () => { $("demoRow").hidden = !demoOn(); });
+$("demoSpeed").addEventListener("input", e => { $("demoVal").textContent = e.target.value; });
+document.querySelectorAll('input[name="fog"]').forEach(r => r.addEventListener("change", () => { over = 0; lastReport = 0; }));
+setInterval(tick, 1000);
+setInterval(() => { if (started) poll(); }, 10000);
+tick();
+</script>
+</body>
+</html>
