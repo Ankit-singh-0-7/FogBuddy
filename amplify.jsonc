@@ -1,4 +1,5 @@
 {
+  "appRoot": ".",
   "version": 1,
   "frontend": {
     "phases": {
