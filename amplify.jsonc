@@ -7,8 +7,11 @@
       }
     },
     "artifacts": {
-      "baseDirectory": "/",
+      "baseDirectory": ".",
       "files": ["**/*"]
+    },
+    "cache": {
+      "paths": []
     }
   }
 }
