@@ -1,0 +1,8 @@
+ml/clear_images/
+ml/fog_data/
+ml/real_fog/
+ml/real_fog_all/
+ml/model*.json
+*.mp4
+.aws/
+credentials

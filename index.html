@@ -33,6 +33,9 @@ button[data-on="1"]{background:var(--panel);color:var(--text);border:1px solid v
 .row{display:flex;align-items:center;gap:10px;margin:12px 0}
 .row input[type=range]{flex:1;min-height:40px}
 .small{color:var(--mute);font-size:.85rem;margin:8px 0}
+video{display:none;width:100%;max-height:200px;object-fit:cover;border-radius:12px;background:#000;margin:8px 0}
+input[type=file]{color:var(--mute);max-width:100%}
+.seg input:disabled+span{opacity:.6}
 @media (prefers-reduced-motion:reduce){.status{transition:none}}
 </style>
 </head>
@@ -58,6 +61,12 @@ button[data-on="1"]{background:var(--panel);color:var(--text);border:1px solid v
     <label><input type="radio" name="fog" value="3"><span>Very dense</span></label>
   </div>
 </fieldset>
+
+<div class="row"><input type="checkbox" id="auto"><label for="auto">Camera fog assist (flags fog, you set the density)</label></div>
+<div class="row"><input type="checkbox" id="follow"><label for="follow">Let the camera set the density too (experimental, not validated)</label></div>
+<video id="cam" playsinline muted></video>
+<div class="row"><label class="small" for="vid">Or test with a video file:</label><input type="file" id="vid" accept="video/*"></div>
+<p class="small" id="camstatus">Camera: off</p>
 
 <div class="row"><input type="checkbox" id="demo"><label for="demo">Demo mode (simulated speed and location)</label></div>
 <div class="row" id="demoRow" hidden><input type="range" id="demoSpeed" min="0" max="120" value="60" aria-label="Simulated speed"><b id="demoVal">60</b></div>
@@ -159,6 +168,118 @@ function tick() {
   if (started && Date.now() - lastReport > 30000) { lastReport = Date.now(); report(); }
 }
 
+// ---- Camera fog classifier: features must match features() in train.py ----
+let model = null, stream = null, usingFile = false, hist = [], camRaised = false;
+const cam = $("cam");
+const mid = document.createElement("canvas"); mid.width = 128; mid.height = 96;
+const small = document.createElement("canvas"); small.width = 64; small.height = 48;
+const mctx = mid.getContext("2d", { willReadFrequently: true });
+const sctx = small.getContext("2d", { willReadFrequently: true });
+mctx.imageSmoothingQuality = "high"; sctx.imageSmoothingQuality = "high";
+
+async function loadModel() {
+  try {
+    model = await (await fetch("model.json")).json();
+    $("camstatus").textContent = "Fog model loaded";
+  } catch (e) {
+    $("camstatus").textContent = "Could not load model.json. Put it next to index.html.";
+  }
+}
+
+function feats(px, W, H) {
+  const n = W * H, gray = new Float32Array(n);
+  let gs = 0, sat = 0, dark = 0;
+  for (let i = 0; i < n; i++) {
+    const r = px[4 * i] / 255, g = px[4 * i + 1] / 255, b = px[4 * i + 2] / 255;
+    const gr = 0.299 * r + 0.587 * g + 0.114 * b;
+    gray[i] = gr; gs += gr;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    sat += (mx - mn) / (mx + 1e-6); dark += mn;
+  }
+  const gm = gs / n; let v = 0;
+  for (let i = 0; i < n; i++) v += (gray[i] - gm) * (gray[i] - gm);
+  const std = Math.sqrt(v / n);
+  const h = H - 1, w = W - 1, a = Math.floor(h / 3), c = Math.floor(2 * h / 3);
+  const band = [0, 0, 0], cnt = [0, 0, 0];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * W + x;
+      const e = Math.abs(gray[i + 1] - gray[i]) + Math.abs(gray[i + W] - gray[i]);
+      const k = y < a ? 0 : (y < c ? 1 : 2);
+      band[k] += e; cnt[k]++;
+    }
+  }
+  const top = band[0] / cnt[0], md = band[1] / cnt[1], bot = band[2] / cnt[2];
+  const ratio = Math.min(10, Math.max(0, md / (bot + 1e-4)));
+  return [gm, std, sat / n, dark / n, top, md, bot, ratio];
+}
+
+function predict(f) {
+  const z = f.map((v, i) => (v - model.mean[i]) / model.scale[i]);
+  let best = 0, bs = -Infinity;
+  model.coef.forEach((row, k) => {
+    let s = model.intercept[k];
+    for (let i = 0; i < z.length; i++) s += row[i] * z[i];
+    if (s > bs) { bs = s; best = k; }
+  });
+  return best;
+}
+
+function classifyFrame() {
+  if (!$("auto").checked || !model || cam.readyState < 2 || !cam.videoWidth) return;
+  mctx.drawImage(cam, 0, 0, 128, 96);
+  sctx.drawImage(mid, 0, 0, 64, 48);
+  const px = sctx.getImageData(0, 0, 64, 48).data;
+  hist.push(predict(feats(px, 64, 48)));
+  if (hist.length > 5) hist.shift();
+  const counts = [0, 0, 0, 0]; hist.forEach(k => counts[k]++);
+  let best = hist[hist.length - 1];
+  counts.forEach((n, i) => { if (n > counts[best]) best = i; });
+  // Assist mode: the camera can only raise Clear to Light fog; the driver sets the density.
+  const sel = cls();
+  if ($("follow").checked) {
+    document.querySelector('input[name="fog"][value="' + best + '"]').checked = true; camRaised = false;
+  } else if (best >= 1 && sel === 0) {
+    document.querySelector('input[name="fog"][value="1"]').checked = true; camRaised = true;
+  } else if (best === 0 && camRaised && sel === 1) {
+    document.querySelector('input[name="fog"][value="0"]').checked = true; camRaised = false;
+  }
+  $("camstatus").textContent = "Camera guess: " + NAMES[best] + " (last frames: " + hist.join(",") + "). " +
+    ($("follow").checked ? "Camera is setting the level (experimental)." :
+     best >= 1 ? "Fog likely: confirm the density with the buttons." : "No fog seen.");
+}
+
+function stopCam() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  cam.srcObject = null; cam.removeAttribute("src"); cam.load();
+  usingFile = false; hist = [];
+}
+
+async function setAuto(on) {
+  cam.style.display = on ? "block" : "none";
+  if (!on) { stopCam(); $("camstatus").textContent = "Camera: off"; return; }
+  if (!model) await loadModel();
+  if (!usingFile) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+      cam.srcObject = stream; await cam.play();
+    } catch (e) {
+      $("camstatus").textContent = "Camera unavailable: " + e.message + ". Use a video file instead.";
+    }
+  }
+}
+$("auto").addEventListener("change", () => setAuto($("auto").checked));
+$("vid").addEventListener("change", async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  stopCam(); usingFile = true;
+  cam.muted = true; cam.loop = true; cam.src = URL.createObjectURL(f);
+  $("auto").checked = true;
+  await setAuto(true);
+  try { await cam.play(); } catch (err) {}
+});
+setInterval(classifyFrame, 2000);
+
 $("start").addEventListener("click", async () => {
   started = !started;
   const b = $("start"); b.textContent = started ? "Stop" : "Start"; b.dataset.on = started ? "1" : "0";
@@ -176,7 +297,7 @@ $("start").addEventListener("click", async () => {
 });
 $("demo").addEventListener("change", () => { $("demoRow").hidden = !demoOn(); });
 $("demoSpeed").addEventListener("input", e => { $("demoVal").textContent = e.target.value; });
-document.querySelectorAll('input[name="fog"]').forEach(r => r.addEventListener("change", () => { over = 0; lastReport = 0; }));
+document.querySelectorAll('input[name="fog"]').forEach(r => r.addEventListener("change", () => { over = 0; lastReport = 0; camRaised = false; }));
 setInterval(tick, 1000);
 setInterval(() => { if (started) poll(); }, 10000);
 tick();
